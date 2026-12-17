@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Room,
@@ -11,7 +11,6 @@ import {
 import {
   CardCode,
   SequenceTeam,
-  assignTeamsAlternating,
   chooseBestBotMove,
   createDoubleDeck,
   drawCardWithReshuffle,
@@ -25,11 +24,13 @@ import {
   isOneEyedJack,
   isTwoEyedJack,
   parseCard,
+  resolveSequenceTeams,
 } from "@/lib/sequenceData";
 import {
   Bot,
   Check,
   Crown,
+  Eye,
   HelpCircle,
   Layers,
   RefreshCw,
@@ -179,6 +180,8 @@ function formatCardLabel(card: CardCode): string {
   return `${rank}${symbol}`;
 }
 
+const CLASSIC_DRAW_DURATION_MS = 5000;
+
 export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
   const isHost = roomData.hostId === currentUserId;
   const players = roomData.players || [];
@@ -192,8 +195,10 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [dismissedWinModal, setDismissedWinModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [classicCountdown, setClassicCountdown] = useState<number>(100);
+  const [classicSecondsLeft, setClassicSecondsLeft] = useState<number>(5.0);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -214,8 +219,11 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
       const callMode = roomData.settings?.sequenceCallMode || "auto";
       const aiDifficulty = roomData.settings?.sequenceAiDifficulty || "medium";
 
-      const playerOrder = [...players];
-      const playerTeams = assignTeamsAlternating(playerOrder, teamCount);
+      const { playerOrder, playerTeams, activeTeams } = resolveSequenceTeams(
+        players,
+        teamCount,
+        roomData.settings?.sequencePlayerTeams
+      );
       const cardsPerPlayer = getCardsPerPlayer(playerOrder.length);
 
       const deck = createDoubleDeck();
@@ -234,6 +242,7 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
         phase: "playing",
         playerOrder,
         playerTeams,
+        activeTeams,
         teamCount,
         sequencesToWin,
         drawMode,
@@ -266,6 +275,8 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
   }, [roomData.gameState, isHost, players, roomData.settings, roomId, playerNames]);
 
   const gameState = roomData.gameState as SequenceGameState | undefined;
+  const latestGameStateRef = useRef<SequenceGameState | undefined>(gameState);
+  latestGameStateRef.current = gameState;
 
   // Derived values (safe even before gameState loads)
   const myTeam: SequenceTeam | null = gameState
@@ -332,34 +343,90 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
     playSeqTone("win");
   }, [gameState?.winner, soundEnabled]);
 
-  // Classic Draw countdown visual bar when human forgot to draw & next player is a bot
+  useEffect(() => {
+    if (gameState?.phase === "playing") {
+      setDismissedWinModal(false);
+    }
+  }, [gameState?.phase]);
+
+  // Classic 5-second Draw countdown visual bar & timeout expiration
   useEffect(() => {
     if (
       !gameState ||
       gameState.phase !== "playing" ||
       gameState.drawMode !== "classic" ||
-      gameState.pendingDrawPlayerId !== currentUserId ||
-      !currentPlayerId?.startsWith("bot_")
+      gameState.pendingDrawPlayerId !== currentUserId
     ) {
       setClassicCountdown(100);
+      setClassicSecondsLeft(5.0);
       return;
     }
 
     const start = Date.now();
-    const duration = 4500;
     const interval = setInterval(() => {
-      const elapsed = Date.now() - start;
-      const pct = Math.max(0, 100 - (elapsed / duration) * 100);
-      setClassicCountdown(pct);
+      const remainingMs = Math.max(
+        0,
+        CLASSIC_DRAW_DURATION_MS - (Date.now() - start)
+      );
+      setClassicCountdown((remainingMs / CLASSIC_DRAW_DURATION_MS) * 100);
+      setClassicSecondsLeft(Number((remainingMs / 1000).toFixed(1)));
     }, 80);
 
-    return () => clearInterval(interval);
+    let expireTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!currentPlayerId?.startsWith("bot_")) {
+      expireTimer = setTimeout(async () => {
+        const latest = latestGameStateRef.current;
+        if (
+          !latest ||
+          latest.phase !== "playing" ||
+          latest.pendingDrawPlayerId !== currentUserId
+        ) {
+          return;
+        }
+        if (soundEnabled) playSeqTone("penalty");
+        try {
+          await updateGameState(roomId, {
+            ...latest,
+            pendingDrawPlayerId: null,
+            lastAction: {
+              id: `${Date.now()}_timeout_draw`,
+              playerId: currentUserId,
+              team: latest.playerTeams[currentUserId] || "blue",
+              type: "forgot_draw",
+              card: null,
+              cellIndex: null,
+              removedTeam: null,
+              timestamp: Date.now(),
+            },
+            logs: [
+              ...(latest.logs || []),
+              {
+                id: `${Date.now()}_timeout_draw`,
+                text: `⚠️ ${playerNames[currentUserId] || "Player"} didn't draw within 5s — 1 fewer card!`,
+                team: latest.playerTeams[currentUserId] || null,
+                timestamp: Date.now(),
+              },
+            ].slice(-30),
+          });
+        } catch (err) {
+          console.error("Failed to expire draw window", err);
+        }
+      }, CLASSIC_DRAW_DURATION_MS);
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (expireTimer) clearTimeout(expireTimer);
+    };
   }, [
     gameState?.phase,
     gameState?.drawMode,
     gameState?.pendingDrawPlayerId,
     currentUserId,
     currentPlayerId,
+    roomId,
+    playerNames,
+    soundEnabled,
   ]);
 
   // Helper to execute a play for any playerId (used by both human click and AI bot)
@@ -631,12 +698,12 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
     const turnPlayerId = gameState.playerOrder[gameState.currentTurnIndex];
     if (!turnPlayerId || !turnPlayerId.startsWith("bot_")) return;
 
-    // Give human player a fair 4.5s grace window in Classic Draw mode before bot acts
+    // Give human player a fair 5s grace window in Classic Draw mode before bot acts
     const delay =
       gameState.drawMode === "classic" &&
       pendingId &&
       !pendingId.startsWith("bot_")
-        ? 4500
+        ? CLASSIC_DRAW_DURATION_MS
         : 950;
 
     const timer = setTimeout(async () => {
@@ -646,6 +713,7 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
         hand: botHand,
         team: botTeam,
         teamCount: gameState.teamCount,
+        activeTeams: gameState.activeTeams,
         chips: gameState.chips || {},
         completedSequences: gameState.completedSequences || [],
         usedDeadCardThisTurn: gameState.usedDeadCardThisTurn,
@@ -1016,7 +1084,11 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
   };
 
   const teamsList: SequenceTeam[] =
-    gameState.teamCount === 3 ? ["blue", "green", "red"] : ["blue", "green"];
+    gameState.activeTeams && gameState.activeTeams.length > 0
+      ? gameState.activeTeams
+      : gameState.teamCount === 3
+      ? ["blue", "green", "red"]
+      : ["blue", "green"];
 
   const teamSeqCounts: Record<SequenceTeam, number> = {
     blue: (gameState.completedSequences || []).filter((s) => s.team === "blue")
@@ -1148,6 +1220,57 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
           </button>
         </div>
       </div>
+
+      {/* Post-Game Review Banner (shown when Victory modal is dismissed) */}
+      <AnimatePresence>
+        {gameState.phase === "finished" && dismissedWinModal && (
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 p-3.5 sm:px-5 rounded-2xl bg-slate-900/90 border border-amber-400/40 backdrop-blur-md shadow-xl"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
+                <Trophy size={18} />
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                  Reviewing Finished Board
+                </div>
+                <div className="text-sm font-black text-white">
+                  {gameState.winner === "draw"
+                    ? "Stalemate Draw!"
+                    : gameState.winner
+                    ? `${TEAM_LABELS[gameState.winner].name} Won!`
+                    : "Match Complete"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDismissedWinModal(false)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/15 font-bold text-xs uppercase tracking-wider cursor-pointer"
+              >
+                Show Results
+              </button>
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={handleReturnToLobby}
+                  disabled={isSubmitting}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw size={13} />
+                  <span>Play Again / Return to Lobby</span>
+                </button>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Main Content Grid: Board + Sleek Sidebar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1368,7 +1491,7 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
                   <Layers size={14} />
                   <span>
                     {myPendingDraw
-                      ? "Draw Card!"
+                      ? `Draw Card! (${classicSecondsLeft.toFixed(1)}s)`
                       : `Draw Pile: ${gameState.drawPile?.length || 0}`}
                   </span>
                 </motion.button>
@@ -1391,20 +1514,23 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
 
           {myPendingDraw && (
             <div className="mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-1.5">
-              <div className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
-                <AlertTriangle size={13} className="shrink-0" />
-                <span>
-                  Classic Rule: Click <strong>Draw Card!</strong> before the next player plays or lose 1 card!
+              <div className="text-[11px] font-bold text-amber-300 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle size={13} className="shrink-0" />
+                  <span>
+                    Classic Rule: Click <strong>Draw Card!</strong> within 5s before the next player plays or lose 1 card!
+                  </span>
+                </span>
+                <span className="font-mono text-amber-200 shrink-0">
+                  {classicSecondsLeft.toFixed(1)}s
                 </span>
               </div>
-              {currentPlayerId?.startsWith("bot_") && (
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-amber-400 transition-all duration-100"
-                    style={{ width: `${classicCountdown}%` }}
-                  />
-                </div>
-              )}
+              <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-100"
+                  style={{ width: `${classicCountdown}%` }}
+                />
+              </div>
             </div>
           )}
 
@@ -1446,19 +1572,30 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
 
       {/* Victory Overlay Modal */}
       <AnimatePresence>
-        {gameState.phase === "finished" && (
+        {gameState.phase === "finished" && !dismissedWinModal && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onClick={() => setDismissedWinModal(true)}
             className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           >
             <motion.div
               initial={{ scale: 0.9, y: 20, opacity: 0 }}
               animate={{ scale: 1, y: 0, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-md rounded-3xl bg-slate-900 border border-white/15 p-8 text-center shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-md rounded-3xl bg-slate-900 border border-white/15 p-8 text-center shadow-2xl"
             >
+              <button
+                type="button"
+                onClick={() => setDismissedWinModal(true)}
+                aria-label="Close win popup and review board"
+                className="absolute top-4 right-4 p-2 rounded-full bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+
               <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
                 <Trophy size={32} />
               </div>
@@ -1500,21 +1637,32 @@ export function Sequence({ roomId, currentUserId, roomData }: SequenceProps) {
                 </div>
               )}
 
-              {isHost ? (
+              <div className="space-y-2.5">
                 <button
                   type="button"
-                  onClick={handleReturnToLobby}
-                  disabled={isSubmitting}
-                  className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                  onClick={() => setDismissedWinModal(true)}
+                  className="w-full py-3 px-6 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/15 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <RotateCcw size={16} />
-                  <span>Play Again / Return to Lobby</span>
+                  <Eye size={15} />
+                  <span>Review Board</span>
                 </button>
-              ) : (
-                <div className="text-xs text-slate-400 font-semibold">
-                  Waiting for host to return to the lobby...
-                </div>
-              )}
+
+                {isHost ? (
+                  <button
+                    type="button"
+                    onClick={handleReturnToLobby}
+                    disabled={isSubmitting}
+                    className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <RotateCcw size={16} />
+                    <span>Play Again / Return to Lobby</span>
+                  </button>
+                ) : (
+                  <div className="text-xs text-slate-400 font-semibold pt-1">
+                    Waiting for host to return to the lobby...
+                  </div>
+                )}
+              </div>
             </motion.div>
           </motion.div>
         )}

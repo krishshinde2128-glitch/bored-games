@@ -7,14 +7,16 @@ import {
   getDoc,
 } from "firebase/firestore";
 import { recordMatchResult } from "./stats";
-import type {
-  CardCode,
-  SequenceCallMode,
-  SequenceCompletedLine,
-  SequenceDifficulty,
-  SequenceDrawMode,
-  SequenceLastAction,
-  SequenceTeam,
+import {
+  getEffectiveTeamCount,
+  resolveSequenceTeams,
+  type CardCode,
+  type SequenceCallMode,
+  type SequenceCompletedLine,
+  type SequenceDifficulty,
+  type SequenceDrawMode,
+  type SequenceLastAction,
+  type SequenceTeam,
 } from "../sequenceData";
 
 export type GameType = "Connect4" | "UltimateTicTacToe" | "GuessWho" | "Chess" | "Checkers" | "Othello" | "Battleship" | "Minesweeper" | "Go" | "Backgammon" | "Ludo" | "SnakesAndLadders" | "Mancala" | "DotsAndBoxes" | "Monopoly" | "Mafia" | "Sequence";
@@ -183,6 +185,7 @@ export interface SequenceGameState {
   phase: "playing" | "finished";
   playerOrder: string[];
   playerTeams: Record<string, SequenceTeam>;
+  activeTeams?: SequenceTeam[];
   teamCount: 2 | 3;
   sequencesToWin: number;
   drawMode: SequenceDrawMode;
@@ -213,6 +216,7 @@ export interface RoomSettings {
   sequenceDrawMode?: SequenceDrawMode;
   sequenceCallMode?: SequenceCallMode;
   sequenceAiDifficulty?: SequenceDifficulty;
+  sequencePlayerTeams?: Record<string, SequenceTeam>;
 }
 
 export interface Room {
@@ -402,6 +406,61 @@ export const updatePlayerAvatar = async (roomId: string, userId: string, colorHe
   const roomRef = doc(db, "rooms", roomId);
   await updateDoc(roomRef, {
     [`playerAvatars.${userId}`]: colorHex
+  });
+};
+
+export const updateSequencePlayerTeam = async (
+  roomId: string,
+  targetUserId: string,
+  color: SequenceTeam
+): Promise<void> => {
+  const roomRef = doc(db, "rooms", roomId);
+  const roomSnap = await getDoc(roomRef);
+  if (!roomSnap.exists()) return;
+
+  const roomData = roomSnap.data() as Room;
+  const players = roomData.players || [];
+  if (!players.includes(targetUserId)) return;
+
+  const teamCount = getEffectiveTeamCount(
+    players.length || roomData.maxPlayers,
+    roomData.settings?.sequenceTeamCount
+  );
+  const { playerTeams: currentResolved, activeTeams } = resolveSequenceTeams(
+    players,
+    teamCount,
+    roomData.settings?.sequencePlayerTeams
+  );
+
+  const nextPreferred: Record<string, SequenceTeam> = { ...currentResolved };
+  const prevColor = nextPreferred[targetUserId];
+  if (prevColor === color) return;
+
+  if (players.length <= teamCount) {
+    // 1v1 or 3-player FFA: swap if another player holds the chosen color
+    const otherPlayer = players.find((p) => p !== targetUserId && nextPreferred[p] === color);
+    if (otherPlayer && prevColor) {
+      nextPreferred[otherPlayer] = prevColor;
+    }
+    nextPreferred[targetUserId] = color;
+  } else if (activeTeams.includes(color)) {
+    // Multi-player teams: swap with a player on the target team so sizes stay balanced
+    const swapPartner = players.find((p) => p !== targetUserId && nextPreferred[p] === color);
+    if (swapPartner && prevColor) {
+      nextPreferred[swapPartner] = prevColor;
+    }
+    nextPreferred[targetUserId] = color;
+  } else {
+    // Switching one of the 2 team colors to the unused 3rd color (re-colors that whole team)
+    for (const p of players) {
+      if (nextPreferred[p] === prevColor) {
+        nextPreferred[p] = color;
+      }
+    }
+  }
+
+  await updateDoc(roomRef, {
+    "settings.sequencePlayerTeams": nextPreferred,
   });
 };
 

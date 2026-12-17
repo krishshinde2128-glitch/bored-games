@@ -101,6 +101,8 @@ export function getSequencesToWin(teamCount: 2 | 3): number {
   return teamCount === 2 ? 2 : 1;
 }
 
+export const ALL_SEQUENCE_TEAMS: SequenceTeam[] = ["blue", "green", "red"];
+
 export function assignTeamsAlternating(
   players: string[],
   teamCount: 2 | 3
@@ -112,6 +114,124 @@ export function assignTeamsAlternating(
     assigned[pId] = teamOrder[idx % teamCount];
   });
   return assigned;
+}
+
+export function resolveSequenceTeams(
+  players: string[],
+  teamCount: 2 | 3,
+  preferredTeams?: Record<string, SequenceTeam>
+): {
+  playerTeams: Record<string, SequenceTeam>;
+  playerOrder: string[];
+  activeTeams: SequenceTeam[];
+} {
+  if (players.length === 0) {
+    return {
+      playerTeams: {},
+      playerOrder: [],
+      activeTeams: teamCount === 3 ? ["blue", "green", "red"] : ["blue", "green"],
+    };
+  }
+
+  if (players.length === 1) {
+    const p0 = players[0];
+    const p0Team =
+      preferredTeams?.[p0] && ALL_SEQUENCE_TEAMS.includes(preferredTeams[p0])
+        ? preferredTeams[p0]
+        : "blue";
+    const otherColors = ALL_SEQUENCE_TEAMS.filter((c) => c !== p0Team);
+    return {
+      playerTeams: { [p0]: p0Team },
+      playerOrder: [p0],
+      activeTeams:
+        teamCount === 3 ? [p0Team, otherColors[0], otherColors[1]] : [p0Team, otherColors[0]],
+    };
+  }
+
+  // 1v1 (2 players) or 3-player FFA (3 players): each player gets a distinct color from Blue/Green/Red
+  if (players.length <= teamCount) {
+    const playerTeams: Record<string, SequenceTeam> = {};
+    const used = new Set<SequenceTeam>();
+
+    for (const pId of players) {
+      const pref = preferredTeams?.[pId];
+      if (pref && ALL_SEQUENCE_TEAMS.includes(pref) && !used.has(pref)) {
+        playerTeams[pId] = pref;
+        used.add(pref);
+      }
+    }
+
+    for (const pId of players) {
+      if (!playerTeams[pId]) {
+        const nextFree = ALL_SEQUENCE_TEAMS.find((c) => !used.has(c)) || "blue";
+        playerTeams[pId] = nextFree;
+        used.add(nextFree);
+      }
+    }
+
+    const activeTeams = players.map((pId) => playerTeams[pId]);
+    return {
+      playerTeams,
+      playerOrder: [...players],
+      activeTeams,
+    };
+  }
+
+  // Multi-player teams (4, 6, 8, 9, 10, 12): determine activeTeams (2 or 3 distinct colors)
+  let activeTeams: SequenceTeam[];
+  if (teamCount === 3) {
+    activeTeams = ["blue", "green", "red"];
+  } else {
+    const picked: SequenceTeam[] = [];
+    for (const pId of players) {
+      const pref = preferredTeams?.[pId];
+      if (pref && ALL_SEQUENCE_TEAMS.includes(pref) && !picked.includes(pref)) {
+        picked.push(pref);
+        if (picked.length === 2) break;
+      }
+    }
+    for (const fallback of ALL_SEQUENCE_TEAMS) {
+      if (picked.length >= 2) break;
+      if (!picked.includes(fallback)) picked.push(fallback);
+    }
+    activeTeams = picked;
+  }
+
+  const perTeamCap = Math.ceil(players.length / teamCount);
+  const counts: Record<SequenceTeam, number> = { blue: 0, green: 0, red: 0 };
+  const playerTeams: Record<string, SequenceTeam> = {};
+
+  for (const pId of players) {
+    const pref = preferredTeams?.[pId];
+    if (pref && activeTeams.includes(pref) && counts[pref] < perTeamCap) {
+      playerTeams[pId] = pref;
+      counts[pref]++;
+    }
+  }
+
+  for (const pId of players) {
+    if (!playerTeams[pId]) {
+      const target = [...activeTeams].sort((a, b) => counts[a] - counts[b])[0];
+      playerTeams[pId] = target;
+      counts[target]++;
+    }
+  }
+
+  // Interleave playerOrder alternately by team
+  const buckets: Record<SequenceTeam, string[]> = { blue: [], green: [], red: [] };
+  for (const pId of players) {
+    buckets[playerTeams[pId]].push(pId);
+  }
+  const playerOrder: string[] = [];
+  for (let i = 0; i < perTeamCap; i++) {
+    for (const t of activeTeams) {
+      if (buckets[t][i]) {
+        playerOrder.push(buckets[t][i]);
+      }
+    }
+  }
+
+  return { playerTeams, playerOrder, activeTeams };
 }
 
 export function isTwoEyedJack(card: CardCode): boolean {
@@ -453,10 +573,15 @@ export type BotDecision =
 
 function getOpponentTeams(
   team: SequenceTeam,
-  teamCount: 2 | 3
+  teamCount: 2 | 3,
+  activeTeams?: SequenceTeam[]
 ): SequenceTeam[] {
   const all: SequenceTeam[] =
-    teamCount === 3 ? ["blue", "green", "red"] : ["blue", "green"];
+    activeTeams && activeTeams.length > 0
+      ? activeTeams
+      : teamCount === 3
+      ? ["blue", "green", "red"]
+      : ["blue", "green"];
   return all.filter((t) => t !== team);
 }
 
@@ -523,6 +648,7 @@ export function chooseBestBotMove({
   hand,
   team,
   teamCount,
+  activeTeams,
   chips,
   completedSequences,
   usedDeadCardThisTurn,
@@ -531,6 +657,7 @@ export function chooseBestBotMove({
   hand: CardCode[];
   team: SequenceTeam;
   teamCount: 2 | 3;
+  activeTeams?: SequenceTeam[];
   chips: Record<number, SequenceTeam>;
   completedSequences: SequenceCompletedLine[];
   usedDeadCardThisTurn: boolean;
@@ -569,7 +696,7 @@ export function chooseBestBotMove({
     return { action: "pass" };
   }
 
-  const opponents = getOpponentTeams(team, teamCount);
+  const opponents = getOpponentTeams(team, teamCount, activeTeams);
   const sequencesToWin = getSequencesToWin(teamCount);
   const currentTeamSeqCount = completedSequences.filter(
     (s) => s.team === team

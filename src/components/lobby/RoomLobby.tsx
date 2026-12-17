@@ -9,18 +9,21 @@ import {
   updateRoomSettings,
   GAME_LIMITS,
   updatePlayerAvatar,
+  updateSequencePlayerTeam,
   addBotToRoom,
   fillRoomWithBots,
   clearBotsFromRoom,
   removeBotFromRoom,
 } from "@/lib/firebase/rooms";
 import {
+  ALL_SEQUENCE_TEAMS,
   VALID_SEQUENCE_PLAYER_COUNTS,
   getCardsPerPlayer,
   getEffectiveTeamCount,
   getSequencesToWin,
-  assignTeamsAlternating,
+  resolveSequenceTeams,
   SequenceDifficulty,
+  SequenceTeam,
 } from "@/lib/sequenceData";
 import {
   Copy,
@@ -227,9 +230,22 @@ export function RoomLobby({ roomId, roomData, currentUserId }: RoomLobbyProps) {
     isSequencePlayerCountValid ? players.length : roomData.maxPlayers,
     defaultSettings.sequenceTeamCount
   );
-  const sequenceTeamsPreview = isSequence
-    ? assignTeamsAlternating(players, sequencePreviewTeamCount)
-    : {};
+  const sequenceResolved = isSequence
+    ? resolveSequenceTeams(
+        players,
+        sequencePreviewTeamCount,
+        defaultSettings.sequencePlayerTeams
+      )
+    : null;
+  const sequenceTeamsPreview = sequenceResolved ? sequenceResolved.playerTeams : {};
+
+  const handleSequenceTeamPick = async (targetId: string, color: SequenceTeam) => {
+    try {
+      await updateSequencePlayerTeam(roomId, targetId, color);
+    } catch (err) {
+      console.error("Failed to update Sequence team color", err);
+    }
+  };
 
   const canStart = isMafia
     ? (isLobbyFull || hasMinimumPlayers)
@@ -402,17 +418,48 @@ export function RoomLobby({ roomId, roomData, currentUserId }: RoomLobbyProps) {
 
                       <div className="flex items-center gap-2">
                       {isSequence && sequenceTeamsPreview[pId] && (
-                        <span
-                          className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full border-2 border-espresso ${
-                            sequenceTeamsPreview[pId] === "blue"
-                              ? "bg-blue-600 text-white"
-                              : sequenceTeamsPreview[pId] === "green"
-                              ? "bg-emerald-600 text-white"
-                              : "bg-rose-600 text-white"
-                          }`}
-                        >
-                          {sequenceTeamsPreview[pId]} Team
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(pId === currentUserId || (isHost && isBotPlayer)) && (
+                            <div
+                              className="flex items-center gap-1 bg-wheat px-1.5 py-1 rounded-full border border-espresso/30"
+                              title="Pick chip color"
+                            >
+                              {ALL_SEQUENCE_TEAMS.map((color) => {
+                                const isCurrent = sequenceTeamsPreview[pId] === color;
+                                const bg =
+                                  color === "blue"
+                                    ? "bg-blue-600"
+                                    : color === "green"
+                                    ? "bg-emerald-600"
+                                    : "bg-rose-600";
+                                return (
+                                  <button
+                                    key={color}
+                                    type="button"
+                                    onClick={() => handleSequenceTeamPick(pId, color)}
+                                    aria-label={`Set ${name} to ${color} team`}
+                                    className={`w-4 h-4 rounded-full ${bg} transition-transform cursor-pointer ${
+                                      isCurrent
+                                        ? "ring-2 ring-espresso scale-110"
+                                        : "opacity-45 hover:opacity-90 hover:scale-105"
+                                    }`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                          <span
+                            className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full border-2 border-espresso ${
+                              sequenceTeamsPreview[pId] === "blue"
+                                ? "bg-blue-600 text-white"
+                                : sequenceTeamsPreview[pId] === "green"
+                                ? "bg-emerald-600 text-white"
+                                : "bg-rose-600 text-white"
+                            }`}
+                          >
+                            {sequenceTeamsPreview[pId]} Team
+                          </span>
+                        </div>
                       )}
 
                       {isPlayerHost && (
@@ -657,6 +704,41 @@ export function RoomLobby({ roomId, roomData, currentUserId }: RoomLobbyProps) {
                         </div>
                       )}
                     </div>
+
+                    {/* Pick Your Chip Color */}
+                    {players.includes(currentUserId) && (
+                      <div>
+                        <label className="block text-xs font-black text-espresso/80 uppercase tracking-wider mb-1.5">
+                          Pick Your Chip Color
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {ALL_SEQUENCE_TEAMS.map((color) => {
+                            const selected = sequenceTeamsPreview[currentUserId] === color;
+                            const dotBg =
+                              color === "blue"
+                                ? "bg-blue-600"
+                                : color === "green"
+                                ? "bg-emerald-600"
+                                : "bg-rose-600";
+                            return (
+                              <button
+                                key={color}
+                                type="button"
+                                onClick={() => handleSequenceTeamPick(currentUserId, color)}
+                                className={`py-2 px-2 rounded-xl border-2 text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                                  selected
+                                    ? "bg-dark-cyan text-wheat border-espresso shadow-[2px_2px_0px_var(--color-espresso)]"
+                                    : "bg-wheat hover:bg-dark-cyan/15 text-espresso border-espresso/50"
+                                }`}
+                              >
+                                <span className={`w-3 h-3 rounded-full border border-white/60 ${dotBg}`} />
+                                <span>{color}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* AI / Comp Mode Difficulty */}
                     <div>
