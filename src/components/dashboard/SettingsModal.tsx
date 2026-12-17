@@ -5,8 +5,8 @@ import { useAuthStore } from "@/store/authStore";
 import { auth } from "@/lib/firebase/config";
 import { signOut } from "firebase/auth";
 import { updateUsername, updateUserPhoto } from "@/lib/firebase/users";
-import { getUserGlobalStats, GlobalStats } from "@/lib/firebase/stats";
-import { Edit2, Check, X, Camera, Settings, Trophy, UserCircle, Activity } from "lucide-react";
+import { getUserGlobalStats, GlobalStats, resetAllWinLossStats } from "@/lib/firebase/stats";
+import { Edit2, Check, X, Camera, Settings, Trophy, UserCircle, Activity, RotateCcw } from "lucide-react";
 import { db } from "@/lib/firebase/config";
 import { collection, query, getDocs } from "firebase/firestore";
 import { GAME_LIMITS, GameType } from "@/lib/firebase/rooms";
@@ -26,9 +26,12 @@ export function SettingsModal() {
   // Stats State
   const [globalStats, setGlobalStats] = useState<GlobalStats | null>(null);
   const [gameStats, setGameStats] = useState<{ id: string, wins: number, losses: number, gamesPlayed: number }[]>([]);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resettingStats, setResettingStats] = useState(false);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen && user && !globalStats) {
+    if (isOpen && user) {
       getUserGlobalStats(user.uid).then(setGlobalStats);
       
       // Fetch game-specific stats
@@ -50,8 +53,29 @@ export function SettingsModal() {
         setGameStats(gStats);
       };
       fetchGameStats();
+    } else if (!isOpen) {
+      setConfirmReset(false);
+      setResetMessage(null);
     }
   }, [isOpen, user]);
+
+  const handleResetAllStats = async () => {
+    if (!user || resettingStats) return;
+    setResettingStats(true);
+    setResetMessage(null);
+    try {
+      const res = await resetAllWinLossStats(user.uid);
+      setGlobalStats({ totalWins: 0, totalLosses: 0, gamesPlayed: 0 });
+      setGameStats([]);
+      setConfirmReset(false);
+      setResetMessage(`Cleared ${res.clearedDocs} win/loss stat record${res.clearedDocs === 1 ? "" : "s"} across ${res.usersCleared} user${res.usersCleared === 1 ? "" : "s"}.`);
+    } catch (err) {
+      console.error("Failed to reset stats", err);
+      setResetMessage("Could not reset stats due to permissions. Check Firestore rules.");
+    } finally {
+      setResettingStats(false);
+    }
+  };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -304,6 +328,59 @@ export function SettingsModal() {
                           );
                         })}
                       </div>
+                  </div>
+
+                  {/* Reset Win/Loss Stats */}
+                  <div className="bg-red-500/5 rounded-3xl p-5 border-2 border-red-500/20">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h4 className="font-black text-espresso text-base flex items-center gap-2">
+                          <RotateCcw size={16} className="text-red-500" />
+                          <span>Reset Win / Loss Stats</span>
+                        </h4>
+                        <p className="text-xs text-espresso/60 font-medium mt-0.5">
+                          Resets global, game breakdown, and head-to-head wins & losses to 0. Profiles & friends stay safe.
+                        </p>
+                      </div>
+
+                      {!confirmReset ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmReset(true);
+                            setResetMessage(null);
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500 text-red-600 hover:text-white font-black text-xs uppercase tracking-wider border border-red-500/30 transition-all shrink-0 cursor-pointer"
+                        >
+                          Reset All Stats
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleResetAllStats}
+                            disabled={resettingStats}
+                            className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs uppercase tracking-wider shadow-sm disabled:opacity-50 cursor-pointer"
+                          >
+                            {resettingStats ? "Resetting..." : "Confirm Reset"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReset(false)}
+                            disabled={resettingStats}
+                            className="px-3 py-2 rounded-xl bg-white hover:bg-espresso/5 text-espresso/70 font-bold text-xs border border-espresso/15 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {resetMessage && (
+                      <p className="mt-3 text-xs font-bold text-emerald-700 bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 rounded-xl">
+                        {resetMessage}
+                      </p>
+                    )}
                   </div>
 
                 </div>

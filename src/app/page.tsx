@@ -54,6 +54,22 @@ const GAMES_LIST: { id: GameType; name: string; description: string; icon: strin
     status: "live"
   },
   {
+    id: "Mafia",
+    name: "Mafia",
+    description: "Deceive, accuse, and eliminate. Can the innocent town find the mob?",
+    icon: "🕵️‍♂️",
+    color: "from-stone-900 to-red-950 text-red-100",
+    status: "live"
+  },
+  {
+    id: "Sequence",
+    name: "Sequence",
+    description: "Match cards on the 10×10 board, wield wild Jacks, and complete rows of five.",
+    icon: "🃏",
+    color: "from-teal-700 to-rose-700 text-white",
+    status: "live"
+  },
+  {
     id: "Monopoly",
     name: "Monopoly",
     description: "Buy properties, trade with friends, and bankrupt your opponents.",

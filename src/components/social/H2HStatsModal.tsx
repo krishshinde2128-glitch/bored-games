@@ -86,7 +86,15 @@ export function H2HStatsModal({ currentUserId, friendUid, friendTag, onClose }: 
               <div className="mt-6 w-full">
                 <h4 className="text-xs font-black uppercase text-espresso/50 mb-3 tracking-wider text-left border-b border-espresso/10 pb-2">Game Breakdown</h4>
                 <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar pr-1 w-full">
-                  {(Object.keys(GAME_LIMITS) as GameType[]).map(gameId => {
+                  {[...(Object.keys(GAME_LIMITS) as GameType[])]
+                    .sort((a, b) => {
+                      const dataA = stats.games?.[a];
+                      const dataB = stats.games?.[b];
+                      const totalA = dataA ? (dataA.gamesPlayed || dataA.wins + dataA.losses) : 0;
+                      const totalB = dataB ? (dataB.gamesPlayed || dataB.wins + dataB.losses) : 0;
+                      return totalB - totalA;
+                    })
+                    .map(gameId => {
                     const gameData = stats.games?.[gameId] || { wins: 0, losses: 0, gamesPlayed: 0 };
                     const total = gameData.gamesPlayed || gameData.wins + gameData.losses;
                     return (

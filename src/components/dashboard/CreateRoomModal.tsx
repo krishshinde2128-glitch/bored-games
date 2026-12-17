@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Gamepad2, Users } from "lucide-react";
-import { GameType, GAME_LIMITS, createRoom } from "@/lib/firebase/rooms";
+import { X, Gamepad2, Users, Bot } from "lucide-react";
+import { GameType, GAME_LIMITS, createRoom, createSoloSequenceRoom } from "@/lib/firebase/rooms";
+import { SequenceDifficulty } from "@/lib/sequenceData";
 import { useAuthStore } from "@/store/authStore";
 
 interface CreateRoomModalProps {
@@ -15,6 +16,7 @@ interface CreateRoomModalProps {
 
 export function CreateRoomModal({ isOpen, onClose, onRoomCreated, preselectedGame }: CreateRoomModalProps) {
   const [selectedGame, setSelectedGame] = useState<GameType>("Connect4");
+  const [aiDifficulty, setAiDifficulty] = useState<SequenceDifficulty>("medium");
   const [isCreating, setIsCreating] = useState(false);
   const { user } = useAuthStore();
   
@@ -30,6 +32,21 @@ export function CreateRoomModal({ isOpen, onClose, onRoomCreated, preselectedGam
     try {
       const username = user.username || user.displayName || "Player";
       const roomId = await createRoom(user.uid, username, selectedGame);
+      onRoomCreated(roomId);
+      onClose();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleCreateSoloComp = async () => {
+    if (!user) return;
+    setIsCreating(true);
+    try {
+      const username = user.username || user.displayName || "Player";
+      const roomId = await createSoloSequenceRoom(user.uid, username, aiDifficulty, 2);
       onRoomCreated(roomId);
       onClose();
     } catch (err) {
@@ -93,17 +110,68 @@ export function CreateRoomModal({ isOpen, onClose, onRoomCreated, preselectedGam
                   
                   <div className="flex items-center gap-2 px-4 py-3 bg-wheat rounded-xl border border-fiery-terracotta/30 shadow-inner">
                     <Users className="w-4 h-4 text-fiery-terracotta" />
-                    <span className="text-sm text-fiery-terracotta/80 font-medium">Max Players: <span className="text-espresso font-bold">{GAME_LIMITS[selectedGame]}</span></span>
+                    <span className="text-sm text-fiery-terracotta/80 font-medium">
+                      Max Players:{" "}
+                      <span className="text-espresso font-bold">
+                        {selectedGame === "Mafia"
+                          ? "3 - 16 (Configurable in Lobby)"
+                          : selectedGame === "Sequence"
+                          ? "2 - 12 (2 or 3 Teams • Solo vs AI)"
+                          : GAME_LIMITS[selectedGame]}
+                      </span>
+                    </span>
                   </div>
+
+                  {selectedGame === "Sequence" && (
+                    <div className="p-3.5 bg-wheat rounded-xl border border-fiery-terracotta/30 shadow-inner space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stormy-teal flex items-center gap-1.5">
+                          <Bot className="w-4 h-4 text-fiery-terracotta" />
+                          <span>Comp Mode AI Difficulty</span>
+                        </span>
+                        <span className="text-[11px] font-semibold text-espresso/70">Solo Play</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(["easy", "medium", "hard"] as SequenceDifficulty[]).map((diff) => (
+                          <button
+                            key={diff}
+                            type="button"
+                            onClick={() => setAiDifficulty(diff)}
+                            className={`py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider border transition-all ${
+                              aiDifficulty === diff
+                                ? "bg-dark-cyan text-wheat border-espresso shadow-sm"
+                                : "bg-white/60 text-espresso/70 border-fiery-terracotta/20 hover:bg-white"
+                            }`}
+                          >
+                            {diff}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
                 
-                <button
-                  onClick={handleCreate}
-                  disabled={isCreating}
-                  className="w-full mt-8 bg-gradient-to-r from-fiery-terracotta to-stormy-teal text-wheat font-bold py-4 rounded-xl transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50 text-lg shadow-md border border-stormy-teal/50"
-                >
-                  {isCreating ? "Initializing Protocol..." : "Generate Room Code"}
-                </button>
+                <div className="mt-8 space-y-3">
+                  <button
+                    onClick={handleCreate}
+                    disabled={isCreating}
+                    className="w-full bg-gradient-to-r from-fiery-terracotta to-stormy-teal text-wheat font-bold py-4 rounded-xl transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50 text-lg shadow-md border border-stormy-teal/50"
+                  >
+                    {isCreating ? "Initializing Protocol..." : "Generate Room Code"}
+                  </button>
+
+                  {selectedGame === "Sequence" && (
+                    <button
+                      type="button"
+                      onClick={handleCreateSoloComp}
+                      disabled={isCreating}
+                      className="w-full bg-wheat hover:bg-wheat/90 text-espresso font-bold py-3.5 rounded-xl transition-all active:scale-[0.98] disabled:opacity-50 text-sm shadow-sm border-2 border-espresso/80 flex items-center justify-center gap-2"
+                    >
+                      <Bot className="w-4 h-4 text-dark-cyan" />
+                      <span>Play vs Computer (Comp Mode)</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </motion.div>
           </div>

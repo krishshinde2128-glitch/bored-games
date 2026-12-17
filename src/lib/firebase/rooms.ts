@@ -7,8 +7,17 @@ import {
   getDoc,
 } from "firebase/firestore";
 import { recordMatchResult } from "./stats";
+import type {
+  CardCode,
+  SequenceCallMode,
+  SequenceCompletedLine,
+  SequenceDifficulty,
+  SequenceDrawMode,
+  SequenceLastAction,
+  SequenceTeam,
+} from "../sequenceData";
 
-export type GameType = "Connect4" | "UltimateTicTacToe" | "GuessWho" | "Chess" | "Checkers" | "Othello" | "Battleship" | "Minesweeper" | "Go" | "Backgammon" | "Ludo" | "SnakesAndLadders" | "Mancala" | "DotsAndBoxes" | "Monopoly";
+export type GameType = "Connect4" | "UltimateTicTacToe" | "GuessWho" | "Chess" | "Checkers" | "Othello" | "Battleship" | "Minesweeper" | "Go" | "Backgammon" | "Ludo" | "SnakesAndLadders" | "Mancala" | "DotsAndBoxes" | "Monopoly" | "Mafia" | "Sequence";
 
 export interface Connect4GameState {
   board: number[]; // 42 elements (6 rows * 7 cols) (0: empty, 1: P1, 2: P2)
@@ -128,11 +137,82 @@ export interface MonopolyGameState {
   winner: string | null;
 }
 
+export type MafiaRole = "mafia" | "doctor" | "innocent";
+export type MafiaPlayMode = "online" | "offline";
+export type MafiaPhase =
+  | "role_reveal"
+  | "offline_play"
+  | "night"
+  | "night_results"
+  | "day_discussion"
+  | "day_voting"
+  | "voting_results"
+  | "game_over";
+
+export interface MafiaLogEntry {
+  id: string;
+  text: string;
+  type: "info" | "kill" | "save" | "vote" | "reveal";
+  timestamp: number;
+}
+
+export interface MafiaGameState {
+  playMode: MafiaPlayMode;
+  phase: MafiaPhase;
+  roles: Record<string, MafiaRole>; // userId -> role
+  readyPlayers: string[]; // userIds who have clicked "Ready / Understood Role"
+  alivePlayers: string[]; // userIds of living players
+  eliminatedPlayers: string[]; // userIds of eliminated players
+  dayNumber: number; // 1, 2, ...
+  mafiaVotes: Record<string, string>; // mafiaUserId -> targetUserId
+  doctorPick: Record<string, string>; // doctorUserId -> targetUserId
+  lastNightVictim: string | null; // target killed by mafia (or null if saved or none)
+  lastNightSaved: boolean; // true if doctor successfully saved the victim
+  dayVotes: Record<string, string>; // voterUserId -> targetUserId (or "skip")
+  lastEliminated: {
+    userId: string | null;
+    role: MafiaRole | null;
+    isTie?: boolean;
+    isSkipped?: boolean;
+  } | null;
+  logs: MafiaLogEntry[];
+  winner: "mafia" | "innocents" | null;
+}
+
+export interface SequenceGameState {
+  phase: "playing" | "finished";
+  playerOrder: string[];
+  playerTeams: Record<string, SequenceTeam>;
+  teamCount: 2 | 3;
+  sequencesToWin: number;
+  drawMode: SequenceDrawMode;
+  callMode: SequenceCallMode;
+  aiDifficulty: SequenceDifficulty;
+  currentTurnIndex: number;
+  pendingDrawPlayerId: string | null;
+  usedDeadCardThisTurn: boolean;
+  chips: Record<number, SequenceTeam>;
+  completedSequences: SequenceCompletedLine[];
+  hands: Record<string, CardCode[]>;
+  drawPile: CardCode[];
+  discardPiles: Record<string, CardCode[]>;
+  lastAction: SequenceLastAction | null;
+  logs: { id: string; text: string; team: SequenceTeam | null; timestamp: number }[];
+  winner: SequenceTeam | "draw" | null;
+}
+
 export interface RoomSettings {
   allowSpectators: boolean;
   firstTurn: "host" | "random" | "opponent";
   deckEdition?: "standard" | "youtuber" | "youtuber_uk" | "youtuber_usa" | "youtuber_india" | "youtuber_gaming";
   battleshipMode?: "classic" | "powerups";
+  mafiaCount?: number;
+  doctorCount?: number;
+  mafiaPlayMode?: MafiaPlayMode;
+  sequenceTeamCount?: 2 | 3;
+  sequenceDrawMode?: SequenceDrawMode;
+  sequenceCallMode?: SequenceCallMode;
+  sequenceAiDifficulty?: SequenceDifficulty;
 }
 
 export interface Room {
@@ -147,7 +227,7 @@ export interface Room {
   maxPlayers: number;
   createdAt: number;
   settings?: RoomSettings;
-  gameState?: Connect4GameState | UltimateTicTacToeGameState | MancalaGameState | GuessWhoGameState | BattleshipGameState | MonopolyGameState;
+  gameState?: Connect4GameState | UltimateTicTacToeGameState | MancalaGameState | GuessWhoGameState | BattleshipGameState | MonopolyGameState | MafiaGameState | SequenceGameState;
 }
 
 export const GAME_LIMITS: Record<GameType, number> = {
@@ -166,11 +246,16 @@ export const GAME_LIMITS: Record<GameType, number> = {
   Mancala: 2,
   DotsAndBoxes: 2,
   Monopoly: 4,
+  Mafia: 16,
+  Sequence: 12,
 };
 
 export const createRoom = async (hostId: string, hostName: string, gameType: GameType, isPrivate: boolean = false): Promise<string> => {
   const roomId = Math.random().toString(36).substring(2, 8).toUpperCase();
   const roomRef = doc(db, "rooms", roomId);
+
+  const defaultMaxPlayers =
+    gameType === "Mafia" ? 6 : gameType === "Sequence" ? 2 : GAME_LIMITS[gameType];
 
   const newRoom: Room = {
     roomId,
@@ -180,16 +265,48 @@ export const createRoom = async (hostId: string, hostName: string, gameType: Gam
     players: [hostId],
     playerNames: { [hostId]: hostName },
     spectators: [],
-    maxPlayers: GAME_LIMITS[gameType],
+    maxPlayers: defaultMaxPlayers,
     createdAt: Date.now(),
     settings: {
       allowSpectators: true,
       firstTurn: "random",
-      deckEdition: "standard"
+      deckEdition: "standard",
+      mafiaCount: 1,
+      doctorCount: 1,
+      mafiaPlayMode: "online",
+      sequenceTeamCount: 2,
+      sequenceDrawMode: "auto",
+      sequenceCallMode: "auto",
+      sequenceAiDifficulty: "medium",
     }
   };
 
   await setDoc(roomRef, newRoom);
+  return roomId;
+};
+
+export const createSoloSequenceRoom = async (
+  hostId: string,
+  hostName: string,
+  difficulty: SequenceDifficulty = "medium",
+  maxPlayers: number = 2
+): Promise<string> => {
+  const roomId = await createRoom(hostId, hostName, "Sequence", true);
+  const roomRef = doc(db, "rooms", roomId);
+  const teamCount: 2 | 3 = maxPlayers === 3 || maxPlayers === 9 ? 3 : 2;
+  await updateDoc(roomRef, {
+    maxPlayers,
+    settings: {
+      allowSpectators: true,
+      firstTurn: "random",
+      deckEdition: "standard",
+      sequenceTeamCount: teamCount,
+      sequenceDrawMode: "auto",
+      sequenceCallMode: "auto",
+      sequenceAiDifficulty: difficulty,
+    },
+  });
+  await fillRoomWithBots(roomId);
   return roomId;
 };
 
@@ -231,21 +348,43 @@ export const joinRoom = async (roomId: string, userId: string, userName: string,
   return true;
 };
 
-export const updateGameState = async (roomId: string, gameState: Connect4GameState | UltimateTicTacToeGameState | MancalaGameState | GuessWhoGameState | BattleshipGameState | MonopolyGameState) => {
+export const updateGameState = async (roomId: string, gameState: Connect4GameState | UltimateTicTacToeGameState | MancalaGameState | GuessWhoGameState | BattleshipGameState | MonopolyGameState | MafiaGameState | SequenceGameState) => {
   const roomRef = doc(db, "rooms", roomId);
   
   if (gameState.winner) {
     const roomSnap = await getDoc(roomRef);
     if (roomSnap.exists()) {
       const roomData = roomSnap.data() as Room;
-      if (!roomData.gameState?.winner && roomData.players.length >= 2) {
-        await recordMatchResult(roomData.gameType, roomData.players[0], roomData.players[1], gameState.winner);
+      const hasBots = roomData.players.some((p) => p.startsWith("bot_"));
+      if (!roomData.gameState?.winner && !hasBots && roomData.players.length >= 2) {
+        if (roomData.gameType === "Sequence") {
+          const seqState = gameState as SequenceGameState;
+          if (roomData.players.length === 2) {
+            const winnerUid =
+              seqState.winner === "draw"
+                ? "draw"
+                : roomData.players.find((p) => seqState.playerTeams[p] === seqState.winner) || null;
+            if (winnerUid) {
+              await recordMatchResult(roomData.gameType, roomData.players[0], roomData.players[1], winnerUid);
+            }
+          }
+        } else if (roomData.gameType !== "Mafia") {
+          await recordMatchResult(roomData.gameType, roomData.players[0], roomData.players[1], gameState.winner);
+        }
       }
     }
   }
 
   await updateDoc(roomRef, {
     gameState
+  });
+};
+
+export const resetRoomToLobby = async (roomId: string) => {
+  const roomRef = doc(db, "rooms", roomId);
+  await updateDoc(roomRef, {
+    status: "waiting",
+    gameState: null
   });
 };
 
@@ -263,5 +402,124 @@ export const updatePlayerAvatar = async (roomId: string, userId: string, colorHe
   const roomRef = doc(db, "rooms", roomId);
   await updateDoc(roomRef, {
     [`playerAvatars.${userId}`]: colorHex
+  });
+};
+
+const BOT_NAMES = [
+  "Subject Alpha",
+  "Subject Beta",
+  "Subject Gamma",
+  "Subject Delta",
+  "Subject Echo",
+  "Subject Foxtrot",
+  "Subject Romeo",
+  "Subject Sierra",
+  "Subject Tango",
+  "Subject Victor",
+  "Subject Zulu",
+];
+
+const BOT_COLORS = [
+  "#3a9b8d", "#8f2a31", "#7c423b", "#d9822b",
+  "#e5c453", "#5c7b39", "#2c5d82", "#7b4b70",
+  "#a34343", "#4f8a8b", "#9b786f"
+];
+
+export const addBotToRoom = async (roomId: string): Promise<string> => {
+  const roomRef = doc(db, "rooms", roomId);
+  const roomSnap = await getDoc(roomRef);
+  if (!roomSnap.exists()) throw new Error("Room not found");
+  const roomData = roomSnap.data() as Room;
+
+  if (roomData.players.length >= roomData.maxPlayers) {
+    throw new Error("Lobby is full");
+  }
+
+  const existingBots = roomData.players.filter(p => p.startsWith("bot_")).length;
+  const botName = `🤖 ${BOT_NAMES[existingBots % BOT_NAMES.length] || `Subject ${existingBots + 1}`}`;
+  const botColor = BOT_COLORS[existingBots % BOT_COLORS.length];
+  const botId = `bot_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+  await updateDoc(roomRef, {
+    players: arrayUnion(botId),
+    [`playerNames.${botId}`]: botName,
+    [`playerAvatars.${botId}`]: botColor,
+  });
+
+  return botId;
+};
+
+export const fillRoomWithBots = async (roomId: string): Promise<void> => {
+  const roomRef = doc(db, "rooms", roomId);
+  const roomSnap = await getDoc(roomRef);
+  if (!roomSnap.exists()) throw new Error("Room not found");
+  const roomData = roomSnap.data() as Room;
+
+  const needed = roomData.maxPlayers - roomData.players.length;
+  if (needed <= 0) return;
+
+  const newPlayers = [...roomData.players];
+  const newNames = { ...roomData.playerNames };
+  const newAvatars = { ...(roomData.playerAvatars || {}) };
+
+  let botIndex = roomData.players.filter(p => p.startsWith("bot_")).length;
+  for (let i = 0; i < needed; i++) {
+    const botId = `bot_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 5)}`;
+    const botName = `🤖 ${BOT_NAMES[botIndex % BOT_NAMES.length] || `Subject ${botIndex + 1}`}`;
+    const botColor = BOT_COLORS[botIndex % BOT_COLORS.length];
+
+    newPlayers.push(botId);
+    newNames[botId] = botName;
+    newAvatars[botId] = botColor;
+    botIndex++;
+  }
+
+  await updateDoc(roomRef, {
+    players: newPlayers,
+    playerNames: newNames,
+    playerAvatars: newAvatars,
+  });
+};
+
+export const clearBotsFromRoom = async (roomId: string): Promise<void> => {
+  const roomRef = doc(db, "rooms", roomId);
+  const roomSnap = await getDoc(roomRef);
+  if (!roomSnap.exists()) return;
+  const roomData = roomSnap.data() as Room;
+
+  const updatedPlayers = roomData.players.filter(p => !p.startsWith("bot_"));
+  const updatedPlayerNames = { ...roomData.playerNames };
+  const updatedPlayerAvatars = { ...(roomData.playerAvatars || {}) };
+
+  roomData.players.forEach(p => {
+    if (p.startsWith("bot_")) {
+      delete updatedPlayerNames[p];
+      delete updatedPlayerAvatars[p];
+    }
+  });
+
+  await updateDoc(roomRef, {
+    players: updatedPlayers,
+    playerNames: updatedPlayerNames,
+    playerAvatars: updatedPlayerAvatars,
+  });
+};
+
+export const removeBotFromRoom = async (roomId: string, botId: string): Promise<void> => {
+  const roomRef = doc(db, "rooms", roomId);
+  const roomSnap = await getDoc(roomRef);
+  if (!roomSnap.exists()) return;
+  const roomData = roomSnap.data() as Room;
+
+  const updatedPlayers = roomData.players.filter(p => p !== botId);
+  const updatedPlayerNames = { ...roomData.playerNames };
+  delete updatedPlayerNames[botId];
+  const updatedPlayerAvatars = { ...(roomData.playerAvatars || {}) };
+  delete updatedPlayerAvatars[botId];
+
+  await updateDoc(roomRef, {
+    players: updatedPlayers,
+    playerNames: updatedPlayerNames,
+    playerAvatars: updatedPlayerAvatars,
   });
 };

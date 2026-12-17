@@ -53,6 +53,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { setUser, setIsLoading, user, isLoading } = useAuthStore();
 
   useEffect(() => {
+    if (!auth) {
+      console.error("Firebase auth is undefined. Please check your Firebase environment variables.");
+      setIsLoading(false);
+      return;
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (currentUser) {
         const profile = await getUserProfile(currentUser.uid);
@@ -85,6 +91,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async () => {
     try {
+      if (!auth) {
+        console.error("Firebase auth is not initialized. Please verify your Firebase configuration.");
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       console.error("Login failed:", error);
